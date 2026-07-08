@@ -1,0 +1,66 @@
+name: "DrawX — Architecture Diagram Sync"
+description: "Regenerate your repo's architecture diagram with DrawX on every push, and commit or PR it back so your docs never drift."
+author: "DrawX"
+branding:
+  icon: "git-branch"
+  color: "gray-dark"
+
+inputs:
+  api_key:
+    description: "Your DrawX API key (create one at https://app.getdrawx.com/profile#api-keys). Store it as a repo secret and pass ${{ secrets.DRAWX_API_KEY }}."
+    required: true
+  mode:
+    description: "How to deliver the diagram: 'commit' (push files directly to the current branch) or 'pr' (open/update a pull request). Default: commit."
+    required: false
+    default: "commit"
+  diagram_type:
+    description: "Diagram type: auto | architecture | sequence | erd | infra | dependency | cicd | network | class. Default: auto."
+    required: false
+    default: "auto"
+  generation_mode:
+    description: "AI generation quality: flash | pro | ultra. Default: pro."
+    required: false
+    default: "pro"
+  output_dir:
+    description: "Directory (relative to repo root) where diagram files are written. Default: .drawx"
+    required: false
+    default: ".drawx"
+  repo_url:
+    description: "The GitHub repo URL to analyze. Defaults to the repository running the Action."
+    required: false
+    default: ""
+  github_token:
+    description: "Token used to read the repo (for private repos) and to commit/PR. Defaults to the workflow's GITHUB_TOKEN."
+    required: false
+    default: ${{ github.token }}
+  api_base:
+    description: "DrawX API base URL. Override only for self-hosted DrawX. Default: https://app.getdrawx.com"
+    required: false
+    default: "https://app.getdrawx.com"
+
+outputs:
+  diagram_path:
+    description: "Path to the generated .drawio file."
+    value: ${{ steps.drawx.outputs.diagram_path }}
+  changed:
+    description: "'true' if the diagram changed and was committed/PR'd, else 'false'."
+    value: ${{ steps.drawx.outputs.changed }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: drawx
+      shell: bash
+      env:
+        DRAWX_API_KEY: ${{ inputs.api_key }}
+        DRAWX_MODE: ${{ inputs.mode }}
+        DRAWX_DIAGRAM_TYPE: ${{ inputs.diagram_type }}
+        DRAWX_GENERATION_MODE: ${{ inputs.generation_mode }}
+        DRAWX_OUTPUT_DIR: ${{ inputs.output_dir }}
+        DRAWX_REPO_URL: ${{ inputs.repo_url }}
+        DRAWX_API_BASE: ${{ inputs.api_base }}
+        GH_TOKEN: ${{ inputs.github_token }}
+        GITHUB_SERVER_URL: ${{ github.server_url }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        GITHUB_REF_NAME: ${{ github.ref_name }}
+      run: ${{ github.action_path }}/entrypoint.sh

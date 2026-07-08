@@ -1,0 +1,37 @@
+# Copy this to .github/workflows/drawx-sync.yml in your repository.
+# On every push to main, DrawX regenerates your architecture diagram
+# and commits the updated files back to the branch.
+#
+# 1. Go to https://app.getdrawx.com/profile#api-keys  and create an API key.
+# 2. Add it as a repository secret: Settings → Secrets → Actions → DRAWX_API_KEY.
+# 3. Add this file to .github/workflows/drawx-sync.yml.
+# That's it. The diagram updates automatically on every push.
+
+name: "DrawX: Architecture Diagram Sync"
+
+on:
+  push:
+    branches: [main]          # change to your default branch if needed
+  workflow_dispatch:           # allow triggering manually from the Actions tab
+
+permissions:
+  contents: write              # needed to commit diagram files
+  pull-requests: write         # needed only if mode: pr (can remove for mode: commit)
+
+jobs:
+  drawx-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # full history so git push works
+
+      - name: Regenerate architecture diagram
+        uses: SaharshPamecha/drawx-action@v1
+        with:
+          api_key:     ${{ secrets.DRAWX_API_KEY }}
+          # mode:          commit   # or 'pr' to get a pull request instead
+          # diagram_type:  auto     # auto | architecture | sequence | erd | infra | cicd | dependency | network | class
+          # generation_mode: pro    # flash | pro | ultra
+          # output_dir:    .drawx   # directory where diagram files land
