@@ -18,9 +18,9 @@ inputs:
     required: false
     default: "auto"
   generation_mode:
-    description: "AI generation quality: flash | pro | ultra. Default: pro."
+    description: "AI generation quality: flash | pro | ultra. Ultra is the richest. Cost per run: flash ~3¢, pro ~8¢, ultra ~60¢ (after the 20 calls/month included with Pro). Default: ultra."
     required: false
-    default: "pro"
+    default: "ultra"
   output_dir:
     description: "Directory (relative to repo root) where diagram files are written. Default: .drawx"
     required: false

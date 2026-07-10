@@ -33,5 +33,5 @@ jobs:
           api_key:     ${{ secrets.DRAWX_API_KEY }}
           # mode:          commit   # or 'pr' to get a pull request instead
           # diagram_type:  auto     # auto | architecture | sequence | erd | infra | cicd | dependency | network | class
-          # generation_mode: pro    # flash | pro | ultra
+          # generation_mode: ultra  # flash (~3¢) | pro (~8¢) | ultra (~60¢, default) — see cost table in README
           # output_dir:    .drawx   # directory where diagram files land

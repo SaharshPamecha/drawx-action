@@ -3,19 +3,26 @@
 # DrawX Architecture Diagram Sync — composite GitHub Action entrypoint.
 #
 # 1. Calls the DrawX public API (/api/v1/repo/generate) with the repo URL.
-# 2. Writes the returned draw.io XML + an SVG preview into <output_dir>.
-# 3. Commits the files to the current branch, OR opens/updates a PR,
-#    depending on the `mode` input.
+# 2. Writes the returned draw.io XML + a Markdown summary into <output_dir>.
+# 3. Commits the files to the current branch (mode=commit) or opens/updates
+#    a pull request (mode=pr).
 #
-# Requires: bash, curl, jq, git, gh (all present on GitHub-hosted runners).
+# Error handling policy:
+#   - API errors (5xx, network, timeout): hard fail → build turns red.
+#   - Quota/billing (402, 403):           soft fail → build stays green;
+#     a workflow warning is emitted so the user knows to top up.
+#   - No diagram change:                  skip commit; exit 0.
+#   - Push blocked (branch protection):   emit a clear actionable error.
+#
+# Requires: bash ≥5, curl ≥7.58, jq ≥1.5, git, gh (all on GitHub-hosted runners).
 
 set -euo pipefail
 
-# ── Resolve inputs (with sensible fallbacks) ────────────────────────────────
+# ── Resolve inputs ──────────────────────────────────────────────────────────
 API_BASE="${DRAWX_API_BASE:-https://app.getdrawx.com}"
 OUTPUT_DIR="${DRAWX_OUTPUT_DIR:-.drawx}"
 DIAGRAM_TYPE="${DRAWX_DIAGRAM_TYPE:-auto}"
-GEN_MODE="${DRAWX_GENERATION_MODE:-pro}"
+GEN_MODE="${DRAWX_GENERATION_MODE:-ultra}"
 DELIVERY_MODE="${DRAWX_MODE:-commit}"
 SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
 REPO_SLUG="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY not set}"
@@ -27,11 +34,17 @@ if [ -z "$REPO_URL" ]; then
 fi
 
 if [ -z "${DRAWX_API_KEY:-}" ]; then
-  echo "::error::DrawX API key missing. Set it as a repo secret and pass api_key: \${{ secrets.DRAWX_API_KEY }}."
+  echo "::error::DrawX API key missing. Add DRAWX_API_KEY as a repository secret and pass it via 'api_key: \${{ secrets.DRAWX_API_KEY }}'."
   exit 1
 fi
 
-echo "DrawX: generating '${DIAGRAM_TYPE}' diagram for ${REPO_URL} (mode=${GEN_MODE}, delivery=${DELIVERY_MODE})"
+echo "::group::DrawX — generating diagram"
+echo "  Repo:     ${REPO_URL}"
+echo "  Type:     ${DIAGRAM_TYPE}"
+echo "  Mode:     ${GEN_MODE}"
+echo "  Delivery: ${DELIVERY_MODE}"
+echo "  Output:   ${OUTPUT_DIR}/"
+echo "::endgroup::"
 
 # ── Call the DrawX API ──────────────────────────────────────────────────────
 REQ_BODY=$(jq -n \
@@ -42,43 +55,74 @@ REQ_BODY=$(jq -n \
   '{repo_url: $url, type: $type, mode: $mode} + (if $tok == "" then {} else {github_token: $tok} end)')
 
 HTTP_FILE="$(mktemp)"
+# --max-time 130: Vercel's server-side limit is 120s; 130 = 120 + 10s safety
+# margin. This prevents curl hanging for 180s after the server already gave up.
 STATUS=$(curl -sS -o "$HTTP_FILE" -w "%{http_code}" \
   -X POST "${API_BASE}/api/v1/repo/generate" \
   -H "Authorization: Bearer ${DRAWX_API_KEY}" \
   -H "Content-Type: application/json" \
-  --max-time 180 \
-  -d "$REQ_BODY" || echo "000")
+  --max-time 130 \
+  -d "$REQ_BODY" 2>&1) || STATUS="000"
 
-if [ "$STATUS" != "200" ]; then
-  ERR=$(jq -r '.error // "Unknown error"' "$HTTP_FILE" 2>/dev/null || echo "Unknown error")
-  CODE=$(jq -r '.code // ""' "$HTTP_FILE" 2>/dev/null || echo "")
-  echo "::error::DrawX API returned HTTP ${STATUS} (${CODE}): ${ERR}"
+ERR_MSG=$(jq -r '.error // ""' "$HTTP_FILE" 2>/dev/null || echo "")
+ERR_CODE=$(jq -r '.code // ""' "$HTTP_FILE" 2>/dev/null || echo "")
+
+# ── Handle non-200 responses ────────────────────────────────────────────────
+case "$STATUS" in
+  200)
+    : # success — fall through
+    ;;
+  402|403)
+    # Quota/billing state — soft fail. The build should not turn red because
+    # the team ran out of API calls; they just won't get an updated diagram.
+    echo "::warning::DrawX: diagram NOT updated — ${ERR_CODE}: ${ERR_MSG}"
+    if [ "$STATUS" = "402" ]; then
+      echo "::warning::Top up your API wallet at https://app.getdrawx.com/profile#api-keys to continue syncing."
+    else
+      echo "::warning::Upgrade or switch to a lower cost generation_mode (e.g. flash) to reduce usage."
+    fi
+    echo "changed=false" >> "$GITHUB_OUTPUT"
+    exit 0
+    ;;
+  000)
+    echo "::error::DrawX: could not reach ${API_BASE}. Check network access or the api_base input."
+    exit 1
+    ;;
+  *)
+    echo "::error::DrawX API returned HTTP ${STATUS} (${ERR_CODE}): ${ERR_MSG}"
+    exit 1
+    ;;
+esac
+
+# ── Parse successful response ────────────────────────────────────────────────
+XML=$(jq -r '.xml // empty' "$HTTP_FILE")
+if [ -z "$XML" ]; then
+  echo "::error::DrawX API returned HTTP 200 but no 'xml' field. Please retry."
   exit 1
 fi
+EXPLANATION=$(jq -r '.explanation // ""' "$HTTP_FILE")
+DIAGRAM_TYPE_USED=$(jq -r '.diagramType // ""' "$HTTP_FILE")
+REPO_NAME=$(jq -r '.repo // ""' "$HTTP_FILE")
 
-XML=$(jq -r '.xml' "$HTTP_FILE")
-if [ -z "$XML" ] || [ "$XML" = "null" ]; then
-  echo "::error::DrawX API returned no diagram XML."
-  exit 1
-fi
+echo "DrawX: generated ${DIAGRAM_TYPE_USED:-diagram} for ${REPO_NAME}"
 
-# ── Write files ─────────────────────────────────────────────────────────────
+# ── Write output files ───────────────────────────────────────────────────────
 mkdir -p "$OUTPUT_DIR"
 DRAWIO_PATH="${OUTPUT_DIR}/architecture.drawio"
 printf '%s' "$XML" > "$DRAWIO_PATH"
 echo "diagram_path=${DRAWIO_PATH}" >> "$GITHUB_OUTPUT"
 
-# Save the explanation as a readable markdown sidecar (nice in PRs / repo).
-EXPLANATION=$(jq -r '.explanation // ""' "$HTTP_FILE")
-if [ -n "$EXPLANATION" ] && [ "$EXPLANATION" != "null" ]; then
+if [ -n "$EXPLANATION" ]; then
   {
     echo "# Architecture (auto-generated by DrawX)"
     echo ""
     echo "_Last updated: $(date -u '+%Y-%m-%d %H:%M UTC') · commit ${GITHUB_SHA:-unknown}_"
+    echo "_Diagram type: ${DIAGRAM_TYPE_USED} · generation mode: ${GEN_MODE}_"
     echo ""
     echo "$EXPLANATION"
     echo ""
-    echo "> Edit \`architecture.drawio\` in [DrawX](https://app.getdrawx.com) or any draw.io editor."
+    echo "> Open \`architecture.drawio\` in [DrawX](https://app.getdrawx.com) or any draw.io editor."
+    echo "> To regenerate manually: go to the Actions tab and run this workflow."
   } > "${OUTPUT_DIR}/ARCHITECTURE.md"
 fi
 
@@ -86,35 +130,56 @@ fi
 git config user.name "drawx-bot"
 git config user.email "bot@getdrawx.com"
 
-if git diff --quiet -- "$OUTPUT_DIR" 2>/dev/null && [ -z "$(git status --porcelain -- "$OUTPUT_DIR")" ]; then
-  echo "DrawX: diagram unchanged — nothing to commit."
+CHANGED=""
+if ! git diff --quiet -- "$OUTPUT_DIR" 2>/dev/null || [ -n "$(git status --porcelain -- "$OUTPUT_DIR")" ]; then
+  CHANGED="true"
+fi
+
+if [ -z "$CHANGED" ]; then
+  echo "DrawX: diagram unchanged since last push — nothing to commit."
   echo "changed=false" >> "$GITHUB_OUTPUT"
   exit 0
 fi
-echo "changed=true" >> "$GITHUB_OUTPUT"
 
-COMMIT_MSG="chore(drawx): update architecture diagram"
+echo "changed=true" >> "$GITHUB_OUTPUT"
+COMMIT_MSG="chore(drawx): update architecture diagram [skip ci]"
 
 # ── Deliver ─────────────────────────────────────────────────────────────────
 if [ "$DELIVERY_MODE" = "pr" ]; then
-  PR_BRANCH="drawx/architecture-sync"
-  git checkout -B "$PR_BRANCH"
+  PR_BRANCH="drawx/architecture-sync-${GITHUB_RUN_ID:-$(date +%s)}"
+  git checkout -B "drawx/architecture-sync"
   git add "$OUTPUT_DIR"
   git commit -m "$COMMIT_MSG"
-  git push --force origin "$PR_BRANCH"
-  # Open a PR if one doesn't already exist for this branch.
-  if ! gh pr view "$PR_BRANCH" >/dev/null 2>&1; then
+  git push --force origin "drawx/architecture-sync"
+
+  EXISTING_PR=$(gh pr view "drawx/architecture-sync" --json number -q '.number' 2>/dev/null || echo "")
+  if [ -z "$EXISTING_PR" ]; then
     gh pr create \
       --base "$BRANCH" \
-      --head "$PR_BRANCH" \
+      --head "drawx/architecture-sync" \
       --title "chore(drawx): architecture diagram update" \
-      --body "DrawX regenerated the architecture diagram for the latest changes on \`${BRANCH}\`. Review the updated \`${DRAWIO_PATH}\`." || true
+      --body "DrawX regenerated the architecture diagram for the latest changes on \`${BRANCH}\`.
+
+**Diagram type:** ${DIAGRAM_TYPE_USED}
+**Commit:** ${GITHUB_SHA:-unknown}
+
+Review \`${DRAWIO_PATH}\` — drag it into [DrawX](https://app.getdrawx.com) or [draw.io](https://app.diagrams.net) to preview." || true
+    echo "DrawX: opened PR for diagram update."
+  else
+    echo "DrawX: updated existing PR #${EXISTING_PR} with new diagram."
   fi
-  echo "DrawX: pushed diagram to PR branch ${PR_BRANCH}."
 else
   # commit mode — push directly to the current branch
   git add "$OUTPUT_DIR"
   git commit -m "$COMMIT_MSG"
-  git push origin "HEAD:${BRANCH}"
-  echo "DrawX: committed diagram to ${BRANCH}."
+
+  PUSH_OUTPUT=$(git push origin "HEAD:${BRANCH}" 2>&1) && PUSH_OK=true || PUSH_OK=false
+  if [ "$PUSH_OK" = "false" ]; then
+    echo "::error::DrawX could not push to '${BRANCH}': ${PUSH_OUTPUT}"
+    echo "::error::If '${BRANCH}' has branch protection rules that require pull requests, set 'mode: pr' in your workflow to open a PR instead of pushing directly."
+    exit 1
+  fi
+  echo "DrawX: committed updated diagram to ${BRANCH}."
 fi
+
+echo "DrawX sync complete ✓"

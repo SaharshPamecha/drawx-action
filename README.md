@@ -58,7 +58,7 @@ That's it. Push to `main` and your architecture diagram updates automatically.
 | `api_key` | (required) | Your DrawX API key. Use `${{ secrets.DRAWX_API_KEY }}`. |
 | `mode` | `commit` | `commit` = push directly to the branch. `pr` = open/update a pull request. |
 | `diagram_type` | `auto` | `auto`, `architecture`, `sequence`, `erd`, `infra`, `dependency`, `cicd`, `network`, `class` |
-| `generation_mode` | `pro` | AI quality tier: `flash` (fastest), `pro` (balanced), `ultra` (highest quality). |
+| `generation_mode` | `ultra` | AI quality tier: `flash` (fastest, ~3¢), `pro` (balanced, ~8¢), `ultra` (highest quality, ~60¢). See [Cost per run](#cost-per-run). |
 | `output_dir` | `.drawx` | Where diagram files are written relative to repo root. |
 | `github_token` | `${{ github.token }}` | Used to read the repo (for private repos) and to commit/PR. |
 | `repo_url` | current repo | Override to analyze a different repository. |
@@ -95,9 +95,23 @@ After running, you'll find:
 
 The `.drawio` file renders as an SVG preview in GitHub's file viewer. The markdown sidecar gives your team a quick-reference summary.
 
-## Pricing
+## Cost per run
 
-This Action uses the DrawX public API. Each run counts as one API call against your plan's included quota. Pricing: [getdrawx.com/pricing](https://getdrawx.com/pricing).
+Each Action run makes **one DrawX API call**. Your DrawX Pro plan includes **20 API calls/month**; beyond that, calls draw from your pay-as-you-go API wallet at these rates:
+
+| `generation_mode` | Quality | Cost per run (beyond the included 20/mo) |
+|---|---|---|
+| `flash` | Fast, good | **~3¢** |
+| `pro` | Higher quality | **~8¢** |
+| `ultra` (default) | Highest quality | **~60¢** |
+
+**Rule of thumb:** a team pushing ~10×/day ≈ 300 runs/month.
+- On `ultra`: ~$168/month in wallet charges after the included 20.
+- On `flash`: ~$8.40/month.
+
+If you push frequently, set `generation_mode: flash` (still produces a solid diagram) or trigger the workflow less often (e.g. only on merges to `main`, or on a daily schedule instead of every push). The default is `ultra` for the best first diagram; tune it to your cadence + budget.
+
+Full pricing: [getdrawx.com/pricing](https://getdrawx.com/pricing). Top up your API wallet at [app.getdrawx.com/profile#api-keys](https://app.getdrawx.com/profile#api-keys).
 
 ## Support
 
